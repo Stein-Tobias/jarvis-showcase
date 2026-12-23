@@ -1,0 +1,100 @@
+# REINER DURCHREICHER: keine Budgets, keine Filter, keine Schluesselverwaltung,
+# also keine zweite Policy-Schicht neben der Agent-Grenze. Keine Datenbank, nur diese Datei.
+#
+# * `master_key` ist DERSELBE Schluessel wie am Agentenserver: wer hier durch darf,
+#   darf auch direkt. Es entsteht kein zweiter Zugang und keine zweite Regel.
+# * `background_health_checks: false`: eine Gesundheitspruefung schickte eigene Anfragen
+#   an das Modell, und Langfuse und Agentenserver zaehlten dann nicht mehr dasselbe.
+# * Jeder Aufruf geht per OTel an Langfuse im Cluster.
+# * `model_name` ist WOERTLICH die ID, die der Agent schickt und die der Agentenserver
+#   fuehrt. So gibt /v1/models dieselbe ID zurueck, und die Vorpruefung des Agenten findet sie.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: litellm-konfig
+  namespace: lab
+data:
+  config.yaml: |
+    model_list:
+      # Nach jeder Aenderung den Pod neu starten: LiteLLM liest die Liste nur beim Start.
+      - model_name: "<MODEL_ID>"
+        litellm_params:
+          model: "openai/<MODEL_ID>"
+          api_base: "https://<AGENT_SERVER_HOST>:<AGENT_SERVER_PORT>/v1"
+          api_key: "os.environ/LLAMA_AGENT_KEY"
+    litellm_settings:
+      callbacks: ["langfuse_otel"]
+      drop_params: false
+      ssl_verify: "/certs/agentenserver/server.crt"   # gepinntes Server-Zertifikat, keine CA
+    general_settings:
+      master_key: "os.environ/LLAMA_AGENT_KEY"
+      background_health_checks: false
+      disable_spend_logs: true
+---
+# Image: offizielles Image per Digest, keine Version aus dem PyPI-Vorfall vom
+# 24.03.2026 (1.82.7/1.82.8). Nicht-root-Variante wegen Pod Security "restricted".
+#
+# NICHTS VON AUSSEN NACHLADEN: LiteLLM holt beim Start die Preisliste von GitHub.
+# LITELLM_LOCAL_MODEL_COST_MAP nimmt die im Image mitgelieferte Liste. Ohne Ausgang
+# hinge der Start sonst an der Frist.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: litellm
+  namespace: lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: litellm }
+  template:
+    metadata:
+      labels: { app: litellm }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: litellm
+          image: ghcr.io/berriai/litellm-non_root:v1.104.3@sha256:dbe7a657361a0aa8e4434a1f852ed66df7936e30b81b0a9315175ccab9e4c1dd
+          args: [--config, /konfig/config.yaml, --port, "4000",
+                 --ssl_keyfile_path, /tls/tls.key, --ssl_certfile_path, /tls/tls.crt]
+          env:
+            - { name: LITELLM_LOCAL_MODEL_COST_MAP, value: "True" }
+            - { name: LANGFUSE_OTEL_HOST, value: "http://langfuse-web:3000" }
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom: { secretKeyRef: { name: <SECRET_NAME>, key: langfuse-public-key } }
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: <SECRET_NAME>, key: langfuse-secret-key } }
+            - name: LLAMA_AGENT_KEY
+              valueFrom: { secretKeyRef: { name: <SECRET_NAME>, key: llama-agent-key } }
+          ports:
+            - { name: https, containerPort: 4000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 100m, memory: 384Mi }
+            limits: { memory: 1Gi }
+          # Diese Pfade rufen KEIN Modell auf (anders als /health), sonst stimmte die
+          # Zaehlung nicht.
+          readinessProbe:
+            httpGet: { path: /health/readiness, port: 4000, scheme: HTTPS }
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: { path: /health/liveliness, port: 4000, scheme: HTTPS }
+            periodSeconds: 30
+            failureThreshold: 4
+          volumeMounts:
+            - { name: konfig, mountPath: /konfig }
+            - { name: tls, mountPath: /tls }
+            - { name: agentenserver, mountPath: /certs/agentenserver }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: konfig, configMap: { name: litellm-konfig } }
+        - { name: tls, secret: { secretName: <TLS_SECRET_NAME> } }
+        - { name: agentenserver, configMap: { name: <AGENT_SERVER_CERT_CONFIGMAP> } }
+        - { name: tmp, emptyDir: { sizeLimit: 512Mi } }

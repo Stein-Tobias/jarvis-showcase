@@ -1,0 +1,74 @@
+# NETZSPERRE IM NAMESPACE `lab`: die INNERE Sperre. Die aeussere ist die
+# Gast-Firewall der VM.
+#
+# Langfuse und LiteLLM haben KEINEN Weg nach draussen. Erlaubt ist:
+#   * alles innerhalb des Namespaces (Langfuse <-> Postgres/Valkey/S3/ClickHouse,
+#     LiteLLM -> Langfuse),
+#   * DNS zu CoreDNS,
+#   * LiteLLM -> Agentenserver und Agent-Container -> LiteLLM:4000.
+# STARTFENSTER: eine Sperre greift fuer einen neuen Pod erst nach einem kurzen
+# Fenster (einmal beobachtet). Negativtests warten.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alles-zu
+  namespace: lab
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: innerhalb-erlaubt
+  namespace: lab
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dns-erlaubt
+  namespace: lab
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+---
+# LiteLLM: herein nur der Agent-Container, hinaus nur der Agentenserver.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: litellm-wege
+  namespace: lab
+spec:
+  podSelector:
+    matchLabels: { app: litellm }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: <AGENT_CONTAINER_IP>/32 }
+      ports:
+        - { protocol: TCP, port: 4000 }
+  egress:
+    - to:
+        - ipBlock: { cidr: <AGENT_SERVER_IP>/32 }
+      ports:
+        - { protocol: TCP, port: <AGENT_SERVER_PORT> }

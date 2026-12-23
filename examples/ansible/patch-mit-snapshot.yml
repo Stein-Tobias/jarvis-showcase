@@ -1,0 +1,89 @@
+---
+# Patchen eines LXC-Gastes (gekuerzt und vereinfacht; das Original hat je Schritt eigene Zustandsvariablen). Laeuft nur mit `apt_pflege_einspielen: true`;
+# ohne den Schalter erhebt die Rolle nur, was ansteht. Eingespielt wird in drei Ringen
+# (still -> Dienst -> Haus); ein rotes Ergebnis haelt die folgenden Ringe an.
+
+# --- SPERRE: erst simulieren ---------------------------------------------------
+# Steht in der Simulation ein gesperrtes Paket (z. B. proxmox-ve) als `Remv`,
+# wird NICHTS eingespielt und kein Snapshot angelegt.
+- name: "SPERRE — die Simulation entfernt kein gesperrtes Paket"
+  ansible.builtin.assert:
+    that:
+      - apt_pflege_remv_namen | intersect(apt_pflege_entfernen_verboten) | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: die Simulation wuerde
+      {{ apt_pflege_remv_namen | intersect(apt_pflege_entfernen_verboten) | join(', ') }}
+      ENTFERNEN. Abgebrochen vor dem Einspielen.
+
+# --- SNAPSHOT VOR DEM EINSPIELEN -----------------------------------------------
+# Kein Snapshot = kein Einspielen. Erst nach `pct listsnapshot` gilt er als vorhanden.
+- name: Snapshot vor dem Einspielen
+  block:
+    - name: Snapshot anlegen
+      ansible.builtin.command:
+        argv: [pct, snapshot, "{{ vmid }}", "{{ snap_name }}",
+               --description, "apt_pflege: Stand vor dem Einspielen"]
+      delegate_to: "{{ proxmox_knoten }}"
+      changed_when: true
+
+    # Wirkung, nicht Rueckgabewert: der Snapshot steht in der Liste des Gastes.
+    - name: Snapshot steht in der Liste des Gastes
+      ansible.builtin.command:
+        cmd: "pct listsnapshot {{ vmid }}"
+      delegate_to: "{{ proxmox_knoten }}"
+      register: snap_liste
+      changed_when: false
+      failed_when: snap_name not in snap_liste.stdout
+
+    # VOR dem `apt` ausgeben: ein Host, der mitten im Lauf unerreichbar wird,
+    # bekommt keinen Rescue. Sein Rueckweg muss schon dastehen.
+    - name: Rueckweg von Hand, falls dieser Lauf abbricht
+      ansible.builtin.debug:
+        msg: "pct stop {{ vmid }} && pct rollback {{ vmid }} {{ snap_name }} && pct start {{ vmid }}"
+
+# --- EINSPIELEN, NACHBEDINGUNG AM ZUSTAND, BEI ROT ZURUECK -------------------------
+# any_errors_fatal: false an DIESEM Block: sonst schickt ansible-core nach jedem roten
+# Host alle anderen Hosts des Plays in IHREN Rescue, und ein roter Gast rollte jeden
+# gruenen mit zurueck. Zusaetzlich rollt der Rescue nur bei EIGENEM Rot zurueck.
+- name: Einspielen und Nachbedingung
+  any_errors_fatal: false
+  block:
+    - name: Pakete einspielen
+      ansible.builtin.apt:
+        upgrade: "{{ apt_pflege_modus }}"   # Knoten dist, Gaeste safe
+        autoremove: false                   # Entfernen ist eine eigene Entscheidung.
+        lock_timeout: 300
+      async: "{{ apt_pflege_frist_s }}"
+      poll: 15
+
+    - name: Laufende Dienste NACH dem Einspielen zaehlen
+      ansible.builtin.command:
+        cmd: systemctl list-units --type=service --state=running --no-legend --no-pager --plain
+      register: dienste_nachher
+      changed_when: false
+
+    # (gekuerzt: fehlende Dienste bestimmen, an Socket uebergebene und regulaer
+    #  beendete herausrechnen, neue failed-Units bestimmen)
+
+    # Ein gruenes `apt` hat geantwortet, nicht bewiesen.
+    - name: NACHBEDINGUNG — kein Dienst ist ueber dem Update gefallen
+      ansible.builtin.assert:
+        that:
+          - gefallen | length == 0
+          - neu_failed | length == 0
+          - negativtest_hier == 'nein'   # Negativtest: Nachbedingung absichtlich rot, der Rollback muss laufen
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ gefallen | length }} Dienste nicht zurueckgekommen
+          ({{ gefallen | join(', ') }}), {{ neu_failed | length }} Units neu auf failed.
+          Die folgenden Ringe wuerden denselben Paketstand auf spuerbarere Hosts tragen.
+
+  rescue:
+    - name: Zurueck auf den Snapshot dieses Laufs (nur bei eigenem Rot)
+      when: eigenes_rot and snapshot_bestaetigt
+      ansible.builtin.shell: >-
+        pct stop {{ vmid }} && pct rollback {{ vmid }} {{ snap_name }} && pct start {{ vmid }}
+      delegate_to: "{{ proxmox_knoten }}"
+
+    # (gekuerzt: nach dem Rollback dieselbe Nachbedingung gegen den Stand VORHER)
+
+# Aeltere Snapshots dieses Musters werden erst geloescht, wenn der Lauf gruen war.

@@ -1,0 +1,86 @@
+# =====================================================================
+# Die Agent-Matrix (Auszug). Liegt an der Grenze (root:root, 0644), nicht beim Skill.
+#
+# Die Klasse haengt am OP UND AM ZIEL, nicht am Skill. Kein Manifest und keine
+# Skill-Angabe kann sie veraendern.
+#
+# Die wirksame Klasse ist `op_target_overrides[(op, kanonisches_target)]`, und
+# NUR wenn dort nichts steht, `ops[op]`. Die wirksame Karte gibt der
+# Health-Endpunkt aus; jeder Audit-Eintrag fuehrt, aus welcher Tabelle seine
+# Klasse kam.
+#
+# KEIN GLOB in `ops`: jedes Op steht ausgeschrieben. Einzige Ausnahme sind die
+# `denylist_prefixes`; dort weitet ein Praefix die Verweigerung aus, wirkt
+# also in die sichere Richtung.
+#
+# Ein Op, das hier nicht steht, ist unbekannt und wird abgewiesen
+# (default-deny), selbst wenn ein Manifest es listet.
+# =====================================================================
+version: 1
+
+ops:
+  # --- frei: ausfuehren ohne Rueckfrage, lesend (eine benannte Ausnahme) --
+  web.search: frei
+  # DER EINZIGE OP MIT NEGATIVLISTE. Klasse `frei` und nicht `confirm`: eine
+  # Rueckfrage bei JEDEM Abruf macht den Op unbrauchbar und schuetzt nichts;
+  # wer bestaetigt, sieht eine URL und nicht, wohin sie aufloest. Die
+  # Durchsetzung liegt in Sperrliste und Herkunftsbindung.
+  web.open: frei
+  git.status: frei
+  git.log: frei
+  pve.container.list: frei
+  pve.container.status: frei
+  pve.container.snapshots: frei
+  # STRUKTUR, NICHT ZUSTAND: der Executor verwirft `state` und jedes Attribut
+  # ausserhalb einer Whitelist, BEVOR etwas zurueckgeht.
+  ha.entitaeten: frei
+  memory.read: frei
+
+  # --- confirm: Rueckfrage an einen Menschen -------------------------
+  git.commit: confirm
+  git.push: confirm
+  ha.service.call: confirm
+  memory.write: confirm
+  pve.container.snapshot: confirm
+  # Aendert nur memory/swap/cores/onboot in festen Grenzen; Health-Gate danach,
+  # bei Rot Rollback auf den Rueckkehrpunkt.
+  pve.container.config: confirm
+
+  # --- destruktiv-gate: getippte Bestaetigung ------------------------
+  git.push_force: destruktiv-gate
+  pve.container.restore: destruktiv-gate
+
+  # --- verweigert: steht hier, damit die Grenze sichtbar ist ---------
+  # Proxmox loescht beim Entfernen eines Containers zuerst seine Snapshots.
+  # Ein Rueckkehrpunkt, der mit dem Gast verschwindet, ist keiner.
+  pve.container.delete: verweigert
+  pve.node.destroy: verweigert
+  storage.wipe: verweigert
+
+# Je Paar genau ein Override. Er dehnt sich weder auf andere Ops desselben Ziels
+# noch auf andere Ziele desselben Ops aus. Die Denylist liegt davor.
+op_target_overrides:
+  - { op: git.commit, target: "repo:<AGENT_WORKSPACE_REPO>", klasse: selbsttaetig }
+  - { op: git.push,   target: "repo:<AGENT_WORKSPACE_REPO>", klasse: selbsttaetig }
+  - { op: ha.service.call, target: "ha:light.<RAUM>_decke", klasse: selbsttaetig }
+  - { op: memory.write, target: "memory:<PERSON>", klasse: selbsttaetig }
+
+# Ein Skill ohne Eintrag wird bei `selbsttaetig` abgewiesen.
+selbsttaetig_budget_pflicht: true
+selbsttaetig_budget:
+  git-ops:    { stunde: 20, tag: 100 }
+  ha-steuern: { stunde: 20, tag: 100 }
+
+pve_rueckkehrpunkt:
+  pro_gast: 3                  # eigene Snapshots je Gast, Namensraum grenze-<req_id>
+  pool_schwelle_prozent: 70    # darueber kein Snapshot: ein voller Thin-Pool trifft jeden Gast
+  vor_ops: [pve.container.config]
+
+denylist_targets:
+  - "container:<INFERENZ_CONTAINER_ID>"   # faellt vor der API; ACL NoAccess als zweite Schicht
+  - "container:<GRENZ_CONTAINER_ID>"      # die Grenze selbst
+
+# Artefakte mit aufgeschobener Wirkung: ein Commit hier wird beim naechsten
+# Ansible-Lauf mit Admin-Rechten ausgefuehrt.
+denylist_artefakt_targets:
+  - "repo:<INFRA_REPO>"

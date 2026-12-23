@@ -1,0 +1,59 @@
+# VON ANSIBLE VERWALTET. Aenderungen von Hand werden beim naechsten Lauf ueberschrieben.
+#
+# Abgeleitet aus der Compose-Vorlage des Projekts (Paperless-ngx, Variante PostgreSQL),
+# mit DREI bewussten Abweichungen. Sie stehen hier und nicht nur im Commit, weil ein
+# spaeterer Abgleich mit der Vorlage sonst genau sie wieder herausnimmt:
+#
+#   1. IMAGES MIT DIGEST statt `:latest`. Der Tag steht als Kommentar daneben, damit
+#      lesbar bleibt, was hier laeuft. Tragend ist der Digest.
+#   2. BIND-MOUNTS statt named volumes. Die Vorlage legt Daten unter
+#      /var/lib/docker/volumes ab, also im ROOTFS. Hier liegen sie auf einem eigenen
+#      ZFS-Dataset mit refquota, das vzdump mitnimmt. Ohne diese Abweichung waere die
+#      Platzgrenze Dekoration und das Backup leer.
+#   3. KEIN Klartext-DB-Passwort. Die Vorlage hat es hart drin; hier kommt es aus dem Vault.
+services:
+  broker:
+{% for i in paperless_images if i.name == 'broker' %}
+    # {{ i.image }}
+    image: "{{ i.image.split(':')[0] }}@{{ i.digest }}"
+{% endfor %}
+    restart: unless-stopped
+    volumes:
+      - {{ paperless_daten_pfad }}/redisdata:/data
+
+  db:
+{% for i in paperless_images if i.name == 'db' %}
+    # {{ i.image }}
+    image: "{{ i.image.split(':')[0] }}@{{ i.digest }}"
+{% endfor %}
+    restart: unless-stopped
+    volumes:
+      # postgres:18 legt sein Datenverzeichnis unter /var/lib/postgresql an, NICHT mehr
+      # unter /var/lib/postgresql/data. Der Pfad ist aus der Vorlage uebernommen, nicht geraten.
+      - {{ paperless_daten_pfad }}/pgdata:/var/lib/postgresql
+    environment:
+      POSTGRES_DB: paperless
+      POSTGRES_USER: paperless
+      POSTGRES_PASSWORD: "{{ paperless_db_passwort }}"   # aus dem Vault
+
+  webserver:
+{% for i in paperless_images if i.name == 'webserver' %}
+    # {{ i.image }}
+    image: "{{ i.image.split(':')[0] }}@{{ i.digest }}"
+{% endfor %}
+    restart: unless-stopped
+    depends_on: [db, broker]
+    ports:
+      # Bindung auf alle Adressen des CONTAINERS. Die Grenze ist die Container-Firewall
+      # auf dem Host, nicht diese Zeile. Ausgang des Gastes ist gesperrt.
+      - "{{ paperless_port }}:8000"
+    volumes:
+      - {{ paperless_daten_pfad }}/data:/usr/src/paperless/data
+      - {{ paperless_daten_pfad }}/media:/usr/src/paperless/media
+      - {{ paperless_daten_pfad }}/export:/usr/src/paperless/export
+      - {{ paperless_daten_pfad }}/consume:/usr/src/paperless/consume
+    env_file: paperless.env
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBENGINE: postgresql

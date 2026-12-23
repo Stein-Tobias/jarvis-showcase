@@ -1,0 +1,52 @@
+# Die Lab-Anwendungen. Argo verwaltet sie aus diesem Repo; die Secrets legt Ansible
+# aus dem Vault an. prune AN: anders als bei Argo selbst haengt hier keine CRD dran,
+# und ein entferntes Manifest soll im Lab auch verschwinden. allowEmpty bleibt aus,
+# ein leeres Rendern loescht nichts.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lab-basis
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: <GIT_REPO_URL>
+    targetRevision: main
+    path: lab/basis
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lab
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: lab-langfuse
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: <GIT_REPO_URL>
+    targetRevision: main
+    path: lab/langfuse/langfuse          # Chart vendort, sha256 des Pakets gleich dem Index
+    helm:
+      releaseName: langfuse
+      valueFiles: [../werte.yaml]
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: lab
+  # Der API-Server ergaenzt in den volumeClaimTemplates des Postgres-StatefulSets
+  # `apiVersion`/`kind`, die der Chart nicht schreibt. Ohne diese Ausnahme stuende die
+  # App dauerhaft OutOfSync. Nur diese zwei Felder, nur dort.
+  ignoreDifferences:
+    - group: apps
+      kind: StatefulSet
+      name: langfuse-postgresql
+      jsonPointers:
+        - /spec/volumeClaimTemplates/0/apiVersion
+        - /spec/volumeClaimTemplates/0/kind
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    syncOptions: [ServerSideApply=true, RespectIgnoreDifferences=true]

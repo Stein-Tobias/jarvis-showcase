@@ -1,0 +1,8 @@
+# Lint für examples/. Ausgerichtete Spalten in den Auszügen sind Absicht.
+extends: relaxed
+rules:
+  line-length: disable
+  braces: { max-spaces-inside: 1 }
+  brackets: { max-spaces-inside: 1 }
+  commas: { max-spaces-after: -1 }
+  colons: { max-spaces-after: -1 }

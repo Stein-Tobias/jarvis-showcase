@@ -1,0 +1,40 @@
+# {{ ansible_managed }}
+# TLS-Terminator vor whisper-server, MIT Client-Zertifikat.
+#
+# DER UNTERSCHIED ZUM TERMINATOR VOR llama-server STEHT IN ZWEI ZEILEN WEITER UNTEN
+# (`verifyPeer`, `CAfile`) und ist der ganze Grund fuer diese zweite Datei:
+#
+#   llama-server prueft einen API-Key SELBST. Dort terminiert stunnel nur TLS,
+#   die Authentifizierung liegt in der Anwendung.
+#
+#   whisper-server kann das NICHT: der gepinnte Build hat kein `--api-key` und
+#   kein `--auth`. Ein Bearer-Token stuende im Header und wuerde von niemandem
+#   geprueft.
+#
+# Deshalb wandert die Pruefung in den Transport: `verifyPeer` laesst
+# ausschliesslich Clients durch, deren Zertifikat im CAfile steht. Wer beides
+# spaeter "vereinheitlicht", nimmt dieser Strecke ihre einzige Authentifizierung.
+#
+# Ueber diese Leitung geht rohes Mikrofon-Audio aus den Wohnraeumen.
+
+foreground = yes
+; Logs ueber stderr an journald: kein zweiter Logpfad, der unbemerkt vollaeuft.
+syslog = no
+debug = 4
+
+[whisper]
+; Adresse EXPLIZIT: `accept = <PORT>` wuerde 0.0.0.0 binden und mit dem
+; whisper-server auf 127.0.0.1:<PORT> kollidieren.
+accept = {{ whisper_transport_bind }}:{{ whisper_transport_port }}
+connect = {{ whisper_server_bind }}:{{ whisper_server_port }}
+cert = {{ whisper_tls_cert }}
+key = {{ whisper_tls_key }}
+
+; --- mTLS: der Client muss sich ausweisen ---------------------------
+; Eine CA gibt es hier nicht: im CAfile steht direkt das selbstsignierte
+; Zertifikat des einen zugelassenen Clients. Die Menge der Clients ist damit
+; genau eins und waechst nicht still mit, wie unter einer echten CA.
+verifyPeer = yes
+CAfile = {{ whisper_tls_client_ca }}
+
+sslVersionMin = TLSv1.2
